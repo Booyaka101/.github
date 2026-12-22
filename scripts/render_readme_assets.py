@@ -243,7 +243,11 @@ def _schematic_cad(t: dict[str, str], animated: bool = True) -> tuple[str, str]:
     return body, css
 
 
-def _schematic_cli(t: dict[str, str], animated: bool = True) -> tuple[str, str]:
+def _schematic_cli(t: dict[str, str], animated: bool = True, cli_cmd: str | None = None) -> tuple[str, str]:
+    cmd = (cli_cmd or 'grokscope ask "bun vs node"').strip()
+    if len(cmd) > 30:
+        cmd = cmd[:27].rstrip() + "..."
+    caret_x = min(238.0, 24.0 + len(cmd) * 5.5 + 4.0)
     css = ""
     if animated:
         css = """
@@ -264,8 +268,8 @@ def _schematic_cli(t: dict[str, str], animated: bool = True) -> tuple[str, str]:
     <rect x="30" y="7" width="6" height="6" rx="1" fill="{t['border_strong']}"/>
     <text x="250" y="13" text-anchor="end" font-family='{FONT_MONO}' font-size="7.5" fill="{t['ink3']}">TTY / OSC-8</text>
     <text x="12" y="38" font-family='{FONT_MONO}' font-size="9.5" fill="{t['accent']}" font-weight="700">$</text>
-    <text x="24" y="38" font-family='{FONT_MONO}' font-size="9" fill="{t['ink']}">grokscope ask "bun vs node"</text>
-    <rect class="caret" x="172" y="30" width="5" height="10" fill="{t['accent']}"/>
+    <text x="24" y="38" font-family='{FONT_MONO}' font-size="9" fill="{t['ink']}">{escape(cmd)}</text>
+    <rect class="caret" x="{caret_x:.1f}" y="30" width="5" height="10" fill="{t['accent']}"/>
     <rect x="12" y="49" width="142" height="5" rx="1.5" fill="{t['border_strong']}"/>
     <rect class="cite-a" x="160" y="48" width="20" height="7" rx="1.5" fill="{t['accent_soft']}" stroke="{t['accent']}" stroke-width="0.8"/>
     <rect x="12" y="60" width="174" height="5" rx="1.5" fill="{t['border_strong']}"/>
@@ -473,7 +477,11 @@ def render_banner(spec: dict, theme_name: str) -> str:
             f'</g>'
         )
 
-    schematic_body, schematic_css = SCHEMATICS[schematic_key](t, animated=True)
+    if schematic_key == "cli":
+        default_cmd = 'grokscope ask "bun vs node"' if title.lower() == "grokscope" else f"{title.lower()} --help"
+        schematic_body, schematic_css = _schematic_cli(t, animated=True, cli_cmd=spec.get("cli_cmd") or default_cmd)
+    else:
+        schematic_body, schematic_css = SCHEMATICS[schematic_key](t, animated=True)
     aria = escape(f"{title}: {tagline}")
 
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="960" height="216" viewBox="0 0 960 216" role="img" aria-label="{aria}">
@@ -802,7 +810,11 @@ def render_social_preview(spec: dict) -> str:
     slug = spec.get("repo_slug", spec["title"].lower())
     schematic_key = spec.get("schematic", "web")
     metrics = spec["metrics"]
-    schematic_body, _ = SCHEMATICS[schematic_key](t, animated=False)
+    if schematic_key == "cli":
+        default_cmd = 'grokscope ask "bun vs node"' if title.lower() == "grokscope" else f"{title.lower()} --help"
+        schematic_body, _ = _schematic_cli(t, animated=False, cli_cmd=spec.get("cli_cmd") or default_cmd)
+    else:
+        schematic_body, _ = SCHEMATICS[schematic_key](t, animated=False)
 
     wrapped = textwrap.wrap(tagline, width=38)
     if len(wrapped) > 3:
