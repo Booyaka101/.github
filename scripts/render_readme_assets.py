@@ -641,16 +641,14 @@ def render_metrics_chart(spec: dict, theme_name: str) -> str:
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" viewBox="0 0 960 {height}" role="img" aria-label="{escape(spec['title'] + ' measured telemetry')}">
   <style>
     .m-dot {{ animation: mdot-pulse 2.6s ease-in-out infinite; }}
-    .bar-fill {{ transform-box: fill-box; transform-origin: left center; animation: bar-grow 0.75s cubic-bezier(0.2, 0.8, 0.3, 1) both; }}
     .bar-sheen {{ animation: sheen-sweep 5.5s ease-in-out infinite; }}
     @keyframes mdot-pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.35; }} }}
-    @keyframes bar-grow {{ from {{ transform: scaleX(0); }} to {{ transform: scaleX(1); }} }}
     @keyframes sheen-sweep {{
       0%, 18% {{ transform: translateX(0px); }}
       72%, 100% {{ transform: translateX({bar_w + 84}px); }}
     }}
     @media (prefers-reduced-motion: reduce) {{
-      .m-dot, .bar-fill {{ animation: none !important; opacity: 1 !important; transform: none !important; }}
+      .m-dot {{ animation: none !important; opacity: 1 !important; }}
       .bar-sheen {{ animation: none !important; display: none !important; opacity: 0 !important; }}
     }}
   </style>
@@ -695,7 +693,7 @@ def render_demo_terminal(spec: dict, theme_name: str) -> str:
         if start == 0:
             kf_blocks.append(
                 f".tl-{i} {{ animation: tl-{i} 14s linear infinite; }}\n"
-                f"    @keyframes tl-{i} {{ 0% {{ opacity: 0; transform: translateY(3px); }} {shown:.1f}%, 88% {{ opacity: 1; transform: translateY(0); }} 93%, 100% {{ opacity: 0; transform: translateY(0); }} }}"
+                f"    @keyframes tl-{i} {{ 0%, 88% {{ opacity: 1; transform: translateY(0); }} 93%, 100% {{ opacity: 0.22; transform: translateY(0); }} }}"
             )
         else:
             kf_blocks.append(
