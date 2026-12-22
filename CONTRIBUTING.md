@@ -33,3 +33,13 @@ is not the tool, it's a change whose author can't explain why it's correct.
 I read everything. A pull request that goes quiet has usually hit something I
 need to think about rather than something wrong with it, so ping the thread if a
 week passes.
+
+## Licensing and contributions
+
+- Contributions to MIT-licensed repositories are accepted under the repository's
+  MIT License.
+- Contributions to dual-licensed repositories (`AGPL-3.0 + Commercial`) grant
+  Christo Bosch (`Booyaka101`) a perpetual, worldwide, non-exclusive,
+  irrevocable license to include, distribute, and re-license your contribution
+  under both the repository's open-source license and commercial licenses.
+
