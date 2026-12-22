@@ -29,6 +29,8 @@ jobs:
     steps:
       - name: Check out caller repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.event.repository.default_branch || '' }}
 
       - name: Check out shared README asset kit
         uses: actions/checkout@v7
