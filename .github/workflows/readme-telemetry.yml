@@ -1,0 +1,64 @@
+name: Refresh README Telemetry
+
+on:
+  workflow_call:
+    inputs:
+      spec_path:
+        description: Path to readme-spec.json in the caller repository
+        required: false
+        type: string
+        default: .github/readme-spec.json
+      out_dir:
+        description: Directory where SVG assets are written
+        required: false
+        type: string
+        default: .github/assets
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      SPEC_PATH: ${{ inputs.spec_path }}
+      OUT_DIR: ${{ inputs.out_dir }}
+      REPO_NAME: ${{ github.repository }}
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@v4
+
+      - name: Check out shared README asset kit
+        uses: actions/checkout@v4
+        with:
+          repository: Booyaka101/.github
+          path: _readme_kit
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Render animated SVG assets with live telemetry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python _readme_kit/scripts/render_readme_assets.py \
+            --spec "$SPEC_PATH" \
+            --out-dir "$OUT_DIR" \
+            --live \
+            --repo "$REPO_NAME"
+
+      - name: Commit updated SVG assets if changed
+        run: |
+          if git diff --quiet -- "$OUT_DIR"; then
+            echo "No telemetry changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$OUT_DIR"
+          git commit -m "docs: refresh live README telemetry SVGs"
+          git push
