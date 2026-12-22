@@ -611,7 +611,10 @@ def render_metrics_chart(spec: dict, theme_name: str) -> str:
 
     bar_x = 248
     bar_w = 432
+    clips = []
     items = []
+    sheen_color = "#ffffff" if theme_name == "light" else "#efede8"
+    sheen_opacity = "0.38" if theme_name == "light" else "0.22"
     for i, row in enumerate(rows):
         y = 46 + i * 32
         pct = max(0.02, min(1.0, float(row["pct"])))
@@ -619,10 +622,17 @@ def render_metrics_chart(spec: dict, theme_name: str) -> str:
         tone = row.get("tone", "accent")
         color = t["forest"] if tone == "forest" else t["ink2"] if tone == "neutral" else t["accent"]
         delay = 0.08 + i * 0.12
+        sheen_delay = i * 0.45
+        clips.append(
+            f'<clipPath id="bar-clip-{i}"><rect x="{bar_x}" y="{y + 4}" width="{fill_w:.1f}" height="10" rx="2"/></clipPath>'
+        )
         items.append(
             f'<text x="20" y="{y + 13}" font-family=\'{FONT_MONO}\' font-size="11" fill="{t["ink"]}">{escape(row["label"])}</text>'
             f'<rect x="{bar_x}" y="{y + 4}" width="{bar_w}" height="10" rx="2" fill="{t["subtle"]}" stroke="{t["border"]}" stroke-width="0.75"/>'
             f'<rect class="bar-fill" style="animation-delay:{delay:.2f}s" x="{bar_x}" y="{y + 4}" width="{fill_w:.1f}" height="10" rx="2" fill="{color}"/>'
+            f'<g clip-path="url(#bar-clip-{i})">'
+            f'<rect class="bar-sheen" style="animation-delay:{sheen_delay:.2f}s" x="{bar_x - 42}" y="{y + 4}" width="36" height="10" fill="{sheen_color}" opacity="{sheen_opacity}"/>'
+            f'</g>'
             f'<text x="940" y="{y + 13}" text-anchor="end" font-family=\'{FONT_MONO}\' font-size="11" font-weight="600" fill="{t["ink"]}">{escape(row["value"])}</text>'
         )
         if i < len(rows) - 1:
@@ -630,18 +640,29 @@ def render_metrics_chart(spec: dict, theme_name: str) -> str:
 
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" viewBox="0 0 960 {height}" role="img" aria-label="{escape(spec['title'] + ' measured telemetry')}">
   <style>
+    .m-dot {{ animation: mdot-pulse 2.6s ease-in-out infinite; }}
     .bar-fill {{ transform-box: fill-box; transform-origin: left center; animation: bar-grow 0.75s cubic-bezier(0.2, 0.8, 0.3, 1) both; }}
+    .bar-sheen {{ animation: sheen-sweep 5.5s ease-in-out infinite; }}
+    @keyframes mdot-pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.35; }} }}
     @keyframes bar-grow {{ from {{ transform: scaleX(0); }} to {{ transform: scaleX(1); }} }}
-    {_reduced_motion_css(".bar-fill")}
+    @keyframes sheen-sweep {{
+      0%, 18% {{ transform: translateX(0px); }}
+      72%, 100% {{ transform: translateX({bar_w + 84}px); }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+      .m-dot, .bar-fill {{ animation: none !important; opacity: 1 !important; transform: none !important; }}
+      .bar-sheen {{ animation: none !important; display: none !important; opacity: 0 !important; }}
+    }}
   </style>
   <defs>
     <clipPath id="met-clip"><rect x="0.5" y="0.5" width="959" height="{height - 1}" rx="6"/></clipPath>
+    {''.join(clips)}
   </defs>
   <g clip-path="url(#met-clip)">
     <rect x="0" y="0" width="960" height="{height}" fill="{t['bg']}"/>
     <rect x="0" y="0" width="960" height="30" fill="{t['surface']}"/>
     <line x1="0" y1="30.5" x2="960" y2="30.5" stroke="{t['border']}" stroke-width="1"/>
-    <rect x="20" y="12" width="6" height="6" rx="1" fill="{t['forest']}"/>
+    <rect class="m-dot" x="20" y="12" width="6" height="6" rx="1" fill="{t['forest']}"/>
     <text x="33" y="19" font-family='{FONT_MONO}' font-size="9.5" letter-spacing="1.1" fill="{t['ink2']}">MEASURED TELEMETRY</text>
     <text x="940" y="19" text-anchor="end" font-family='{FONT_MONO}' font-size="9.5" letter-spacing="0.8" fill="{t['ink3']}">{escape(subtitle)}</text>
     {''.join(items)}
@@ -660,12 +681,27 @@ def render_demo_terminal(spec: dict, theme_name: str) -> str:
     title = demo.get("title", f"{spec['title'].lower()} · terminal")
     height = 46 + (len(lines) + 1) * 22 + 10
 
+    total_lines = len(lines) + 1
+    # Space staggered reveals comfortably across 0..~36% of a 14s infinite loop, hold until 88%, clear at 93%.
+    step_pct = min(4.8, 36.0 / max(1, total_lines))
+    kf_blocks = []
     rows = []
     for i, item in enumerate(lines):
         y = 56 + i * 22
         kind = item.get("kind", "out")
         txt = item["text"]
-        delay = 0.08 + i * 0.28
+        start = i * step_pct
+        shown = start + 2.8
+        if start == 0:
+            kf_blocks.append(
+                f".tl-{i} {{ animation: tl-{i} 14s linear infinite; }}\n"
+                f"    @keyframes tl-{i} {{ 0% {{ opacity: 0; transform: translateY(3px); }} {shown:.1f}%, 88% {{ opacity: 1; transform: translateY(0); }} 93%, 100% {{ opacity: 0; transform: translateY(0); }} }}"
+            )
+        else:
+            kf_blocks.append(
+                f".tl-{i} {{ animation: tl-{i} 14s linear infinite; }}\n"
+                f"    @keyframes tl-{i} {{ 0%, {start:.1f}% {{ opacity: 0; transform: translateY(3px); }} {shown:.1f}%, 88% {{ opacity: 1; transform: translateY(0); }} 93%, 100% {{ opacity: 0; transform: translateY(0); }} }}"
+            )
         if kind == "cmd":
             content = (
                 f'<text x="20" y="{y}" font-family=\'{FONT_MONO}\' font-size="11.5" font-weight="700" fill="{t["accent"]}">$</text>'
@@ -681,12 +717,18 @@ def render_demo_terminal(spec: dict, theme_name: str) -> str:
             content = (
                 f'<text x="20" y="{y}" font-family=\'{FONT_MONO}\' font-size="11.5" fill="{color}" xml:space="preserve">{escape(txt)}</text>'
             )
-        rows.append(f'<g class="tline" style="animation-delay:{delay:.2f}s">{content}</g>')
+        rows.append(f'<g class="tline tl-{i}">{content}</g>')
 
-    cy = 56 + len(lines) * 22
-    cursor_delay = 0.08 + len(lines) * 0.28
+    ci = len(lines)
+    cy = 56 + ci * 22
+    c_start = ci * step_pct
+    c_shown = c_start + 2.8
+    kf_blocks.append(
+        f".tl-{ci} {{ animation: tl-{ci} 14s linear infinite; }}\n"
+        f"    @keyframes tl-{ci} {{ 0%, {c_start:.1f}% {{ opacity: 0; transform: translateY(3px); }} {c_shown:.1f}%, 88% {{ opacity: 1; transform: translateY(0); }} 93%, 100% {{ opacity: 0; transform: translateY(0); }} }}"
+    )
     rows.append(
-        f'<g class="tline" style="animation-delay:{cursor_delay:.2f}s">'
+        f'<g class="tline tl-{ci}">'
         f'<text x="20" y="{cy}" font-family=\'{FONT_MONO}\' font-size="11.5" font-weight="700" fill="{t["accent"]}">$</text>'
         f'<rect class="tcursor" x="34" y="{cy - 10}" width="7" height="12" fill="{t["accent"]}"/>'
         f'</g>'
@@ -694,9 +736,8 @@ def render_demo_terminal(spec: dict, theme_name: str) -> str:
 
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" viewBox="0 0 960 {height}" role="img" aria-label="{escape(spec['title'] + ' terminal replay')}">
   <style>
-    .tline {{ animation: line-in 0.28s ease-out both; }}
+    {chr(10).join("    " + b for b in kf_blocks)}
     .tcursor {{ animation: cur-blink 1.1s steps(1, end) infinite; }}
-    @keyframes line-in {{ from {{ opacity: 0; transform: translateY(3px); }} to {{ opacity: 1; transform: translateY(0); }} }}
     @keyframes cur-blink {{ 50% {{ opacity: 0; }} }}
     {_reduced_motion_css(".tline, .tcursor")}
   </style>
