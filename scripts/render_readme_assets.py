@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import textwrap
 import urllib.error
 import urllib.parse
@@ -28,6 +29,20 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape
+
+SEMVER_TAG_STR = r"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
+SEMVER_TAG_RE = re.compile(rf"^{SEMVER_TAG_STR}$")
+LEADING_TAG_RE = re.compile(rf"^({SEMVER_TAG_STR})(?=$|\s)")
+RELEASE_BUTTON_RE = re.compile(rf"^(RELEASE\s+)({SEMVER_TAG_STR})(\s+.*)?$", re.IGNORECASE)
+RELEASE_ALT_RE = re.compile(rf"^(\s*release\s+)({SEMVER_TAG_STR})(\s*)$", re.IGNORECASE)
+RELEASE_METRIC_LABELS = frozenset({"VERSION", "RELEASE"})
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+PICTURE_BLOCK_RE = re.compile(r"<picture\b[^>]*>.*?</picture>", re.IGNORECASE | re.DOTALL)
+P_BLOCK_RE = re.compile(r"<p\b[^>]*>.*?</p>", re.IGNORECASE | re.DOTALL)
+ANCHOR_BLOCK_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.IGNORECASE | re.DOTALL)
+IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE | re.DOTALL)
+HREF_ATTR_RE = re.compile(r"""(\bhref\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+ALT_ATTR_RE = re.compile(r"""(\balt\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
 
 THEMES: dict[str, dict[str, str]] = {
     "light": {
@@ -86,11 +101,239 @@ def _http_json(url: str, headers: dict[str, str] | None = None) -> dict | None:
         return None
 
 
-def apply_live_telemetry(spec: dict, repo: str | None) -> dict:
-    """Refresh release tag and package downloads in memory; keep static values on error."""
+def _format_tag_like(old_tag: str, new_tag: str) -> str:
+    if old_tag.startswith("V") and new_tag.startswith("v"):
+        return "V" + new_tag[1:]
+    return new_tag
+
+
+def _update_meta_right(meta_right: str, latest_tag: str) -> str | None:
+    parts = [p.strip() for p in meta_right.split("·")]
+    if not parts:
+        return None
+    m = LEADING_TAG_RE.match(parts[0])
+    if not m:
+        return None
+    tail = parts[0][m.end():]
+    parts[0] = f"{_format_tag_like(m.group(1), latest_tag)}{tail}"
+    updated = " · ".join(parts)
+    return updated if updated != meta_right else None
+
+
+def _update_button_label(label: str, latest_tag: str) -> str | None:
+    m = RELEASE_BUTTON_RE.match(label)
+    if not m:
+        return None
+    updated = f"{m.group(1)}{_format_tag_like(m.group(2), latest_tag)}{m.group(3) or ''}"
+    return updated if updated != label else None
+
+
+def _update_metric_release_value(label: str, value: str, latest_tag: str) -> str | None:
+    if label.strip().upper() not in RELEASE_METRIC_LABELS:
+        return None
+    m = LEADING_TAG_RE.match(value)
+    if not m:
+        return None
+    updated = f"{_format_tag_like(m.group(1), latest_tag)}{value[m.end():]}"
+    return updated if updated != value else None
+
+
+def _collect_spec_release_updates(spec: dict, latest_tag: str) -> dict[tuple[str | int, ...], str]:
+    tel = spec.get("telemetry") or {}
+    if not tel.get("github_release") or not SEMVER_TAG_RE.fullmatch(latest_tag):
+        return {}
+    updates: dict[tuple[str | int, ...], str] = {}
+    meta_right = spec.get("meta_right")
+    if isinstance(meta_right, str):
+        new_meta = _update_meta_right(meta_right, latest_tag)
+        if new_meta is not None:
+            updates[("meta_right",)] = new_meta
+    for idx, btn in enumerate(spec.get("buttons", [])):
+        label = btn.get("label") if isinstance(btn, dict) else None
+        if isinstance(label, str):
+            new_label = _update_button_label(label, latest_tag)
+            if new_label is not None:
+                updates[("buttons", idx, "label")] = new_label
+    for idx, metric in enumerate(spec.get("metrics", [])):
+        if (
+            isinstance(metric, list)
+            and len(metric) >= 2
+            and isinstance(metric[0], str)
+            and isinstance(metric[1], str)
+        ):
+            new_val = _update_metric_release_value(metric[0], metric[1], latest_tag)
+            if new_val is not None:
+                updates[("metrics", idx, 1)] = new_val
+    return updates
+
+
+def _replace_json_strings(text: str, updates: dict[tuple[str | int, ...], str]) -> str:
+    if not updates:
+        return text
+    decoder = json.JSONDecoder()
+    replacements: list[tuple[int, int, str]] = []
+
+    def _skip_ws(pos: int) -> int:
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+        return pos
+
+    def _walk(pos: int, path: tuple[str | int, ...]) -> int:
+        pos = _skip_ws(pos)
+        ch = text[pos]
+        if ch == "{":
+            pos = _skip_ws(pos + 1)
+            if text[pos] == "}":
+                return pos + 1
+            while True:
+                pos = _skip_ws(pos)
+                key, pos = decoder.raw_decode(text, pos)
+                pos = _skip_ws(pos) + 1
+                pos = _walk(pos, path + (key,))
+                pos = _skip_ws(pos)
+                if text[pos] == "}":
+                    return pos + 1
+                pos += 1
+        if ch == "[":
+            pos = _skip_ws(pos + 1)
+            if text[pos] == "]":
+                return pos + 1
+            idx = 0
+            while True:
+                pos = _walk(pos, path + (idx,))
+                idx += 1
+                pos = _skip_ws(pos)
+                if text[pos] == "]":
+                    return pos + 1
+                pos += 1
+        if ch == '"':
+            old_val, end = decoder.raw_decode(text, pos)
+            if path in updates:
+                new_val = updates[path]
+                if new_val != old_val:
+                    raw_slice = text[pos:end]
+                    encoded = json.dumps(new_val, ensure_ascii=("\\u" in raw_slice))
+                    replacements.append((pos, end, encoded))
+            return end
+        _, end = decoder.raw_decode(text, pos)
+        return end
+
+    _walk(0, ())
+    for start, end, encoded in sorted(replacements, reverse=True):
+        text = text[:start] + encoded + text[end:]
+    return text
+
+
+def sync_readme_spec_text(text: str, latest_tag: str) -> str:
+    """Update only release-tag fields in raw readme-spec.json text, preserving formatting."""
+    if not SEMVER_TAG_RE.fullmatch(latest_tag):
+        return text
+    spec = json.loads(text)
+    updates = _collect_spec_release_updates(spec, latest_tag)
+    return _replace_json_strings(text, updates)
+
+
+def _leading_html_p_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        while pos < length and text[pos].isspace():
+            pos += 1
+        if pos >= length:
+            break
+        comment = HTML_COMMENT_RE.match(text, pos)
+        if comment:
+            pos = comment.end()
+            continue
+        pic = PICTURE_BLOCK_RE.match(text, pos)
+        if pic:
+            pos = pic.end()
+            continue
+        p_match = P_BLOCK_RE.match(text, pos)
+        if p_match:
+            spans.append((p_match.start(), p_match.end()))
+            pos = p_match.end()
+            continue
+        break
+    return spans
+
+
+def _normalize_assets_dir(assets_dir: str) -> str:
+    normalized = Path(assets_dir).as_posix().rstrip("/")
+    return re.sub(r"^(?:\./)+", "", normalized)
+
+
+def sync_readme_header_release(
+    readme_text: str,
+    repo: str | None,
+    latest_tag: str,
+    assets_dir: str = ".github/assets",
+) -> str:
+    """Update release href/alt only inside a Booyaka README header button block."""
+    if not repo or "/" not in repo or not SEMVER_TAG_RE.fullmatch(latest_tag):
+        return readme_text
+    owner, repo_name = repo.split("/", 1)
+    if owner.lower() != "booyaka101":
+        return readme_text
+
+    assets_prefix = _normalize_assets_dir(assets_dir)
+    btn_asset_re = re.compile(rf"{re.escape(assets_prefix)}/btn-\d+-(?:light|dark)\.svg", re.IGNORECASE)
+    release_href_re = re.compile(
+        rf"^https://github\.com/{re.escape(owner)}/{re.escape(repo_name)}/releases/(?:tag/(?P<tag>{SEMVER_TAG_STR})|latest)$",
+        re.IGNORECASE,
+    )
+
+    def _replace_img_alt(img_match: re.Match[str]) -> str:
+        img_tag = img_match.group(0)
+
+        def _replace_alt(alt_match: re.Match[str]) -> str:
+            prefix, quote, value = alt_match.group(1), alt_match.group(2), alt_match.group(3)
+            m = RELEASE_ALT_RE.match(value)
+            if not m:
+                return alt_match.group(0)
+            new_val = f"{m.group(1)}{_format_tag_like(m.group(2), latest_tag)}{m.group(3)}"
+            return f"{prefix}{quote}{new_val}{quote}"
+
+        return ALT_ATTR_RE.sub(_replace_alt, img_tag)
+
+    def _replace_anchor(anchor_match: re.Match[str]) -> str:
+        attrs = anchor_match.group("attrs")
+        body = anchor_match.group("body")
+        href_match = HREF_ATTR_RE.search(attrs)
+        if not href_match:
+            return anchor_match.group(0)
+        url_match = release_href_re.match(href_match.group(3))
+        if not url_match:
+            return anchor_match.group(0)
+
+        new_attrs = attrs
+        old_tag = url_match.group("tag")
+        if old_tag is not None:
+            new_url = href_match.group(3)[: url_match.start("tag")] + latest_tag
+            new_attrs = (
+                attrs[: href_match.start(3)]
+                + new_url
+                + attrs[href_match.end(3) :]
+            )
+        new_body = IMG_TAG_RE.sub(_replace_img_alt, body)
+        return f"<a{new_attrs}>{new_body}</a>"
+
+    out = readme_text
+    for start, end in reversed(_leading_html_p_spans(readme_text)):
+        block = out[start:end]
+        if not btn_asset_re.search(block):
+            continue
+        new_block = ANCHOR_BLOCK_RE.sub(_replace_anchor, block)
+        if new_block != block:
+            out = out[:start] + new_block + out[end:]
+    return out
+
+
+def _apply_live_telemetry_with_tag(spec: dict, repo: str | None) -> tuple[dict, str | None]:
     tel = spec.get("telemetry") or {}
     if not tel:
-        return spec
+        return spec, None
 
     updated = json.loads(json.dumps(spec))
     latest_tag: str | None = None
@@ -102,15 +345,16 @@ def apply_live_telemetry(spec: dict, repo: str | None) -> dict:
             headers["Authorization"] = f"Bearer {token}"
         data = _http_json(f"https://api.github.com/repos/{repo}/releases/latest", headers)
         if isinstance(data, dict) and data.get("tag_name"):
-            latest_tag = str(data["tag_name"])
-            parts = [p.strip() for p in updated["meta_right"].split("·")]
-            if parts:
-                suffix = " BETA" if "BETA" in parts[0].upper() else ""
-                parts[0] = f"{latest_tag}{suffix}"
-                updated["meta_right"] = " · ".join(parts)
-            for btn in updated.get("buttons", []):
-                if btn.get("label", "").upper().startswith("RELEASE "):
-                    btn["label"] = f"RELEASE {latest_tag}"
+            candidate = str(data["tag_name"])
+            if SEMVER_TAG_RE.fullmatch(candidate):
+                latest_tag = candidate
+                for path, new_val in _collect_spec_release_updates(updated, latest_tag).items():
+                    if path == ("meta_right",):
+                        updated["meta_right"] = new_val
+                    elif len(path) == 3 and path[0] == "buttons":
+                        updated["buttons"][int(path[1])]["label"] = new_val
+                    elif len(path) == 3 and path[0] == "metrics":
+                        updated["metrics"][int(path[1])][1] = new_val
 
     weekly: int | None = None
     if tel.get("pypi"):
@@ -131,6 +375,12 @@ def apply_live_telemetry(spec: dict, repo: str | None) -> dict:
         if isinstance(metric_idx, int) and 0 <= metric_idx < len(updated.get("metrics", [])):
             updated["metrics"][metric_idx][1] = f"{_fmt_count(weekly)} / wk"
 
+    return updated, latest_tag
+
+
+def apply_live_telemetry(spec: dict, repo: str | None) -> dict:
+    """Refresh release tag and package downloads in memory; keep static values on error."""
+    updated, _ = _apply_live_telemetry_with_tag(spec, repo)
     return updated
 
 
@@ -912,11 +1162,46 @@ def main() -> None:
     parser.add_argument("--out-dir", default=".github/assets", help="Output directory for SVG assets")
     parser.add_argument("--live", action="store_true", help="Fetch live release/download telemetry")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"), help="GitHub owner/repo for --live")
+    parser.add_argument("--sync-spec", action="store_true", help="Persist refreshed release fields to --spec")
+    parser.add_argument("--readme", default=None, help="Path to README.md to sync header release link/alt")
     args = parser.parse_args()
 
-    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-    files = generate_all(spec, Path(args.out_dir), live=args.live, repo=args.repo)
+    spec_path = Path(args.spec)
+    spec_text = spec_path.read_bytes().decode("utf-8")
+    spec = json.loads(spec_text)
+    latest_tag: str | None = None
+    if args.live:
+        spec, latest_tag = _apply_live_telemetry_with_tag(spec, args.repo)
+
+    files = generate_all(spec, Path(args.out_dir), live=False, repo=args.repo)
     print(f"Generated {len(files)} SVG asset(s) in {args.out_dir}")
+
+    if latest_tag is not None:
+        if args.sync_spec:
+            new_spec_text = sync_readme_spec_text(spec_text, latest_tag)
+            if new_spec_text != spec_text:
+                spec_path.write_bytes(new_spec_text.encode("utf-8"))
+                print(f"Updated release fields in {spec_path} to {latest_tag}")
+        if args.readme:
+            readme_path = Path(args.readme)
+            if readme_path.is_file():
+                readme_text = readme_path.read_bytes().decode("utf-8")
+                out_dir_path = Path(args.out_dir)
+                assets_dir = args.out_dir
+                if out_dir_path.is_absolute():
+                    try:
+                        assets_dir = out_dir_path.resolve().relative_to(readme_path.parent.resolve()).as_posix()
+                    except ValueError:
+                        assets_dir = ".github/assets"
+                new_readme_text = sync_readme_header_release(
+                    readme_text,
+                    args.repo,
+                    latest_tag,
+                    assets_dir=assets_dir,
+                )
+                if new_readme_text != readme_text:
+                    readme_path.write_bytes(new_readme_text.encode("utf-8"))
+                    print(f"Updated header release reference in {readme_path} to {latest_tag}")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: .github/assets
+      readme_path:
+        description: Path to README.md in the caller repository
+        required: false
+        type: string
+        default: README.md
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ jobs:
     env:
       SPEC_PATH: ${{ inputs.spec_path }}
       OUT_DIR: ${{ inputs.out_dir }}
+      README_PATH: ${{ inputs.readme_path }}
       REPO_NAME: ${{ github.repository }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
@@ -52,18 +58,24 @@ jobs:
             --spec "$SPEC_PATH" \
             --out-dir "$OUT_DIR" \
             --live \
-            --repo "$REPO_NAME"
+            --repo "$REPO_NAME" \
+            --sync-spec \
+            --readme "$README_PATH"
 
-      - name: Commit updated SVG assets if changed
+      - name: Commit updated telemetry assets if changed
         run: |
-          if git diff --quiet -- "$OUT_DIR"; then
+          paths=("$OUT_DIR" "$SPEC_PATH")
+          if [ -n "$README_PATH" ] && [ -f "$README_PATH" ]; then
+            paths+=("$README_PATH")
+          fi
+          if git diff --quiet -- "${paths[@]}"; then
             echo "No telemetry changes."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "$OUT_DIR"
-          git commit -m "docs: refresh live README telemetry SVGs"
+          git add -- "${paths[@]}"
+          git commit -m "docs: refresh live README telemetry assets and release refs"
           if push_output=$(git push 2>&1); then
             echo "$push_output"
           elif echo "$push_output" | grep -Eq 'GH006|protected branch hook declined'; then
@@ -72,10 +84,10 @@ jobs:
             git push --force origin "HEAD:refs/heads/${fallback_branch}"
             base_branch="${DEFAULT_BRANCH:-main}"
             compare_url="https://github.com/${REPO_NAME}/compare/${base_branch}...${fallback_branch}?expand=1"
-            echo "::warning::Default branch ${base_branch} is protected; pushed refreshed telemetry SVGs to ${fallback_branch}. Open a PR: ${compare_url}"
+            echo "::warning::Default branch ${base_branch} is protected; pushed refreshed telemetry assets to ${fallback_branch}. Open a PR: ${compare_url}"
             {
               echo "Default branch \`${base_branch}\` rejected a direct push (branch protection)."
-              echo "Pushed refreshed telemetry SVGs to \`${fallback_branch}\`."
+              echo "Pushed refreshed telemetry assets to \`${fallback_branch}\`."
               echo "Open a PR: ${compare_url}"
             } >> "$GITHUB_STEP_SUMMARY"
           else
